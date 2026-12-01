@@ -45,6 +45,11 @@
         font-size: clamp(11px, 2.6vw, 14px); letter-spacing: 3px;
         color: rgba(255,255,255,.62); pointer-events: none; z-index: 4; padding-bottom: 8px;
     }
+    #鸣谢 {
+        position: fixed; right: 10px; bottom: 4px; z-index: 4;
+        font-size: 10px; letter-spacing: .5px; color: rgba(255,255,255,.32);
+        pointer-events: none; text-align: right; line-height: 1.35;
+    }
 
     /* 中央大图 */
     #照片层 {
@@ -160,9 +165,11 @@
 <body>
 <canvas id="画布"></canvas>
 <div id="暗角"></div>
+<video id="视频" playsinline muted autoplay hidden></video>
 
 <h1 id="标题">Merry Christmas</h1>
 <div id="标题小">To 锐锐 · 小鱼 留</div>
+<div id="鸣谢">BGM: Christmas Music Piano and Sleigh Bells · Spanac · CC BY 4.0</div>
 
 <div id="照片层">
     <div id="照片框"><img id="展示照片" alt="回忆照片"></div>
@@ -170,6 +177,7 @@
 </div>
 
 <div id="工具栏">
+    <button class="按钮" id="按钮手势">✋ 手势控制</button>
     <button class="按钮" id="按钮相册">🖼️ 回忆相册</button>
     <button class="按钮" id="按钮下一张">📷 下一张</button>
     <button class="按钮" id="按钮烟花">🎆 烟花</button>
@@ -217,6 +225,7 @@
 /* ==================== 一、配置与运行状态 ==================== */
 
 const 是移动 = matchMedia('(pointer:coarse)').matches || Math.min(innerWidth, innerHeight) < 640;
+const 是触屏 = matchMedia('(pointer:coarse)').matches;
 
 const 配置 = {
     树粒子数: 是移动 ? 14000 : 26000,
@@ -255,7 +264,17 @@ const 状态 = {
     拖拽距离: 0,
     按下时间: 0,
     上次爆炸时间: -10,
-    上次自动烟花: 0
+    上次自动烟花: 0,
+    // 手势
+    手势模式: '鼠标',   // '鼠标' | '手势'
+    有手: false,
+    捏合: false,
+    张开手掌: false,
+    握拳: false,
+    手掌x: 0.5,
+    手掌尺度: 0.16,
+    旋转速度: 0,
+    捏合平滑: 1
 };
 
 /* ==================== 二、主题系统 ==================== */
@@ -1073,22 +1092,30 @@ function 初始化照片() {
 let 上传音频 = null;
 let 全局静音 = false;
 
+function 尝试播放音频() {
+    if (上传音频 && !全局静音) 上传音频.play().catch(() => {});
+}
+
 function 初始化音频() {
     if (!上传音频) {
         上传音频 = new Audio('assets/music.mp3');
         上传音频.loop = true;
         上传音频.preload = 'auto';
         上传音频.volume = 0.6;
+        const 解锁播放 = () => 尝试播放音频();
+        上传音频.addEventListener('playing', () => document.removeEventListener('pointerdown', 解锁播放));
+        document.addEventListener('pointerdown', 解锁播放);
     }
     上传音频.muted = 全局静音;
-    上传音频.play().catch(() => {
-        document.addEventListener('pointerdown', () => { 上传音频 && 上传音频.play().catch(() => {}); }, { once: true });
-    });
+    尝试播放音频();
 }
 
 function 切换静音() {
     全局静音 = !全局静音;
-    if (上传音频) 上传音频.muted = 全局静音;
+    if (上传音频) {
+        上传音频.muted = 全局静音;
+        if (!全局静音) 尝试播放音频();
+    }
     document.getElementById('按钮音乐').textContent = 全局静音 ? '🔇 静音' : '🔊 音乐';
 }
 
@@ -1111,6 +1138,197 @@ function 触发烟花爆炸() {
     状态.上次爆炸时间 = 状态.时间;
     烟花.触发();
 }
+
+/* ==================== 手势识别（仅桌面端可选开启） ==================== */
+
+const 视频元素 = document.getElementById('视频');
+let 手部识别 = null;
+let 识别中 = false;
+let 上次捏合状态 = false, 上次握拳状态 = false;
+let 上次关键点 = null, 丢手帧数 = 0;
+let 张手计数 = 0, 握拳计数 = 0, 捏合计数 = 0;
+
+const 捏合进入阈值 = 0.40, 捏合退出阈值 = 0.48;
+const 四指伸直角度 = 140, 拇指伸直角度 = 130;
+const 四指弯曲角度 = 118, 拇指弯曲角度 = 138;
+const 捏合食指上限 = 165, 确认帧数 = 2;
+
+function 加载脚本(src) {
+    return new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = src; s.onload = resolve; s.onerror = () => reject(new Error('脚本加载失败: ' + src));
+        document.head.appendChild(s);
+    });
+}
+
+async function 启动摄像头() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('当前浏览器不支持摄像头');
+    const 媒体流 = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
+        audio: false
+    });
+    视频元素.srcObject = 媒体流;
+    await 视频元素.play();
+}
+
+async function 尝试加载手部模型() {
+    if (!window.Hands) {
+        await 加载脚本('lib/hands/hands_assets.js');
+        await 加载脚本('lib/hands/hands.js');
+    }
+    手部识别 = new window.Hands({
+        locateFile: (文件名) => (window.手势资源 && window.手势资源[文件名]) || `lib/hands/${文件名}`
+    });
+    手部识别.setOptions({
+        maxNumHands: 1, modelComplexity: 0,
+        minDetectionConfidence: 0.5, minTrackingConfidence: 0.5
+    });
+    手部识别.onResults(处理手部结果);
+    await 手部识别.send({ image: 视频元素 });
+}
+
+function 启动识别循环() {
+    let 上次识别时间 = 0;
+    const 循环 = async (时间戳) => {
+        if (状态.手势模式 !== '手势') return;
+        if (!识别中 && 视频元素.readyState >= 2 && 时间戳 - 上次识别时间 >= 55) {
+            上次识别时间 = 时间戳;
+            识别中 = true;
+            try {
+                await Promise.race([
+                    手部识别.send({ image: 视频元素 }),
+                    new Promise((完成) => setTimeout(完成, 1800))
+                ]);
+            } catch (e) { /* 单帧忽略 */ }
+            识别中 = false;
+        }
+        requestAnimationFrame(循环);
+    };
+    requestAnimationFrame(循环);
+}
+
+function 复位手势() {
+    状态.有手 = false; 状态.捏合 = false; 状态.张开手掌 = false; 状态.握拳 = false;
+    状态.旋转速度 = 0; 上次捏合状态 = false; 上次握拳状态 = false;
+    张手计数 = 0; 握拳计数 = 0; 捏合计数 = 0; 状态.捏合平滑 = 1; 上次关键点 = null;
+}
+
+function 处理手部结果(结果) {
+    const 手们 = 结果.multiHandLandmarks;
+    if (!手们 || 手们.length === 0) {
+        丢手帧数++;
+        if (丢手帧数 > 9) { 复位手势(); 关闭大图(); }
+        return;
+    }
+    丢手帧数 = 0;
+    状态.有手 = true;
+
+    const 原始关键点 = 手们[0];
+    let 关键点 = 原始关键点;
+    if (上次关键点 && 上次关键点.length === 原始关键点.length) {
+        关键点 = 原始关键点.map((点, 序) => {
+            const 旧 = 上次关键点[序];
+            const 位移 = Math.hypot(点.x - 旧.x, 点.y - 旧.y);
+            const 系数 = 位移 > 0.045 ? 0.78 : 0.45;
+            return { x: 旧.x + (点.x - 旧.x) * 系数, y: 旧.y + (点.y - 旧.y) * 系数 };
+        });
+    }
+    上次关键点 = 关键点;
+
+    const 宽高比 = (视频元素.videoWidth || 640) / (视频元素.videoHeight || 480);
+    const 距离 = (甲, 乙) => Math.hypot((关键点[甲].x - 关键点[乙].x) * 宽高比, 关键点[甲].y - 关键点[乙].y);
+    const 夹角 = (甲, 乙, 丙) => {
+        const v1x = (关键点[甲].x - 关键点[乙].x) * 宽高比, v1y = 关键点[甲].y - 关键点[乙].y;
+        const v2x = (关键点[丙].x - 关键点[乙].x) * 宽高比, v2y = 关键点[丙].y - 关键点[乙].y;
+        const l1 = Math.hypot(v1x, v1y) || 1e-6, l2 = Math.hypot(v2x, v2y) || 1e-6;
+        const 余弦 = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (l1 * l2)));
+        return Math.acos(余弦) * 180 / Math.PI;
+    };
+
+    const 手指角度 = [[2,3,4],[5,6,8],[9,10,12],[13,14,16],[17,18,20]]
+        .map(([甲,乙,丙]) => 夹角(甲,乙,丙));
+    const 四指伸直数 = 手指角度.slice(1).filter(a => a > 四指伸直角度).length;
+    const 掌宽 = Math.max(0.05, 距离(5, 17));
+    const 捏合距离 = Math.min(距离(4,5), 距离(4,6), 距离(4,7), 距离(4,8));
+    const 捏合比值 = 捏合距离 / 掌宽;
+    const 四指弯曲数 = 手指角度.slice(1).filter(a => a < 四指弯曲角度).length;
+
+    状态.捏合平滑 = 状态.捏合平滑 * 0.55 + 捏合比值 * 0.45;
+    const 明显捏合 = 状态.捏合平滑 < 捏合进入阈值 && 手指角度[1] < 捏合食指上限 && 四指弯曲数 < 3;
+    const 张手成立 = 四指伸直数 >= 3 && 手指角度[0] > 拇指伸直角度 && !状态.捏合 && !明显捏合;
+
+    if (状态.捏合) {
+        const 仍保持 = 捏合比值 < 捏合退出阈值 && 四指弯曲数 < 3;
+        捏合计数 = 仍保持 ? 0 : 捏合计数 + 1;
+        if (捏合计数 >= 3) { 状态.捏合 = false; 捏合计数 = 0; 关闭大图(); }
+    } else {
+        捏合计数 = (明显捏合 && !状态.张开手掌) ? 捏合计数 + 1 : 0;
+        状态.捏合 = 捏合计数 >= 确认帧数;
+    }
+    if (状态.捏合 && !上次捏合状态) 切换下一张照片();
+    上次捏合状态 = 状态.捏合;
+
+    const 蜷曲度 = [8,12,16,20].reduce((s, 指尖) => s + 距离(指尖, 9), 0) / 4 / 掌宽;
+    const 握拳成立 = 四指弯曲数 >= 3 && 蜷曲度 < 0.45 && 手指角度[0] < 拇指弯曲角度 && !状态.捏合 && !明显捏合;
+
+    张手计数 = 张手成立 ? 张手计数 + 1 : 0;
+    握拳计数 = 握拳成立 ? 握拳计数 + 1 : 0;
+    状态.张开手掌 = 张手计数 >= 确认帧数;
+    if (状态.捏合) 状态.握拳 = false;
+    else if (状态.握拳) 状态.握拳 = 四指伸直数 === 0;
+    else 状态.握拳 = 握拳计数 >= 确认帧数;
+    if (状态.握拳 && !上次握拳状态) 触发烟花爆炸();
+    上次握拳状态 = 状态.握拳;
+
+    // 挥手旋转
+    const 新手掌x = 1 - 关键点[9].x;
+    const 位移 = 新手掌x - 状态.手掌x;
+    if (Math.abs(位移) < 0.32 && Math.abs(位移) > 0.0035) {
+        const 有效 = 位移 - Math.sign(位移) * 0.0035;
+        const 目标速度 = Math.max(-0.5, Math.min(0.5, 有效 * 6.5));
+        状态.旋转速度 += (目标速度 - 状态.旋转速度) * 0.32;
+    } else {
+        状态.旋转速度 *= 0.62;
+    }
+    状态.手掌x = 新手掌x;
+    状态.偏航角 += 状态.旋转速度;
+
+    // 远近缩放
+    const 手掌尺度 = Math.max(0.04, (距离(0,9) + 距离(5,17)) / 2);
+    const 尺度差 = 手掌尺度 - 状态.手掌尺度;
+    状态.手掌尺度 += Math.abs(尺度差) > 0.006 ? 尺度差 * 0.18 : 尺度差 * 0.04;
+    const 尺度比例 = Math.min(1, Math.max(0, (状态.手掌尺度 - 0.11) / 0.15));
+    const 目标缩放 = 0.72 + 尺度比例 * 0.95;
+    状态.视图缩放 += (目标缩放 - 状态.视图缩放) * 0.09;
+}
+
+/** 点击「手势控制」：请求摄像头并加载模型，成功后进入手势模式 */
+async function 启动手势控制(按钮) {
+    if (状态.手势模式 === '手势') {
+        // 再次点击 → 退回鼠标模式
+        状态.手势模式 = '鼠标';
+        复位手势(); 关闭大图();
+        按钮.classList.remove('激活');
+        按钮.textContent = '✋ 手势控制';
+        提示('已切换为鼠标/触摸操作', false);
+        return;
+    }
+    按钮.textContent = '⏳ 正在启动…';
+    try {
+        await 启动摄像头();
+        提示('正在加载手势模型，请稍候…', false);
+        await 尝试加载手部模型();
+        状态.手势模式 = '手势';
+        按钮.classList.add('激活');
+        按钮.textContent = '✋ 手势已开启';
+        启动识别循环();
+        提示('张手散开 · 握拳放烟花 · 捏合切照片 · 挥手旋转 · 远近缩放', false);
+    } catch (错误) {
+        按钮.textContent = '✋ 手势控制';
+        提示('手势启动失败：' + (错误.message || '摄像头或模型不可用'), true);
+    }
+}
+
 
 /* 指针交互：拖拽旋转，按住散开，轻点切下一张 */
 画布元素.addEventListener('pointerdown', (事件) => {
@@ -1169,6 +1387,10 @@ function 打开信件() { 信件层.classList.add('显示'); }
 function 关闭信件() { 信件层.classList.remove('显示'); }
 
 function 绑定界面事件() {
+    const 手势按钮 = document.getElementById('按钮手势');
+    if (是触屏) 手势按钮.style.display = 'none';
+    手势按钮.addEventListener('click', () => 启动手势控制(手势按钮));
+
     document.getElementById('按钮开始').addEventListener('click', () => {
         document.getElementById('启动层').classList.add('隐藏');
         初始化音频();
@@ -1226,8 +1448,14 @@ function 主循环(时间戳) {
     // 自动缓慢环绕
     状态.偏航角 += dt * 0.12;
 
-    // 散开目标：相册锁定 或 按住
-    状态.散开目标 = (状态.相册锁定 || 状态.按住散开) ? 1 : 0;
+    // 散开目标：相册锁定、按住，或手势张手
+    let 应散开 = 状态.相册锁定 || 状态.按住散开;
+    if (状态.手势模式 === '手势') {
+        if (!状态.有手) 应散开 = false;
+        else if (状态.捏合 || 状态.握拳) 应散开 = false;
+        else if (状态.张开手掌) 应散开 = true;
+    }
+    状态.散开目标 = 应散开 ? 1 : 0;
 
     // 定时自动烟花
     if (状态.时间 - 状态.上次自动烟花 > 14) {
