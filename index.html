@@ -976,6 +976,7 @@ function 更新画面(dt) {
 }
 
 function 调整尺寸() {
+    if (!渲染器 || !合成器 || !相机) return;
     const 宽 = window.innerWidth, 高 = window.innerHeight;
     const 像素比 = Math.min(window.devicePixelRatio || 1, 1.25);
     渲染器.setPixelRatio(像素比);
