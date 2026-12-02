@@ -192,7 +192,7 @@
     <button class="按钮" id="按钮全屏">⛶ 全屏</button>
 </div>
 
-<div id="提示条">拖动旋转 · 按住散开回忆 · 轻点看下一张</div>
+<div id="提示条" style="display:none"></div>
 
 <div id="信件层">
     <div class="信纸">
@@ -1142,11 +1142,8 @@ const 提示元素 = document.getElementById('提示条');
 let 提示计时器 = null;
 
 function 提示(文本, 是否强调) {
-    提示元素.textContent = 文本;
-    提示元素.style.opacity = '1';
-    if (是否强调) 提示元素.classList.add('强调'); else 提示元素.classList.remove('强调');
-    clearTimeout(提示计时器);
-    提示计时器 = setTimeout(() => { 提示元素.style.opacity = '0.55'; }, 5000);
+    // 顶部提示条已按需求隐藏，不再展示操作引导或错误文字
+    return;
 }
 
 function 触发烟花爆炸() {
