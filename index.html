@@ -223,6 +223,8 @@
 <script src="lib/MaskPass.js"></script>
 <script src="lib/RenderPass.js"></script>
 <script src="lib/UnrealBloomPass.js"></script>
+<script defer src="lib/hands/hands.js"></script>
+<script defer src="lib/hands/hands_assets.js"></script>
 
 <script>
 'use strict';
@@ -1169,38 +1171,47 @@ const 四指伸直角度 = 140, 拇指伸直角度 = 130;
 const 四指弯曲角度 = 118, 拇指弯曲角度 = 138;
 const 捏合食指上限 = 165, 确认帧数 = 2;
 
-function 加载脚本(src) {
-    return new Promise((resolve, reject) => {
-        const s = document.createElement('script');
-        s.src = src; s.onload = resolve; s.onerror = () => reject(new Error('脚本加载失败: ' + src));
-        document.head.appendChild(s);
-    });
-}
-
 async function 启动摄像头() {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('当前浏览器不支持摄像头');
-    const 媒体流 = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
-        audio: false
-    });
-    视频元素.srcObject = 媒体流;
-    await 视频元素.play();
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        提示('当前浏览器不支持摄像头，请使用最新版 Edge 或 Chrome', true);
+        return false;
+    }
+    try {
+        const 媒体流 = await navigator.mediaDevices.getUserMedia({
+            video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
+            audio: false
+        });
+        视频元素.srcObject = 媒体流;
+        await 视频元素.play();
+        return true;
+    } catch (错误) {
+        const 消息 = 错误.message || 错误.name || '摄像头不可用';
+        const 文案 = /Permission|NotAllowed|Denied/i.test(消息) ? '摄像头权限被拒绝，请在浏览器地址栏允许摄像头后重试'
+            : (/NotFound|device/i.test(消息) ? '未检测到摄像头设备' : 消息);
+        提示('摄像头不可用：' + 文案, true);
+        return false;
+    }
 }
 
 async function 尝试加载手部模型() {
-    if (!window.Hands) {
-        await 加载脚本('lib/hands/hands_assets.js');
-        await 加载脚本('lib/hands/hands.js');
+    try {
+        if (!window.Hands) throw new Error('手势模型尚未加载完成，请刷新页面后重试');
+        手部识别 = new window.Hands({
+            locateFile: (文件名) => (window.手势资源 && window.手势资源[文件名]) || `lib/hands/${文件名}`
+        });
+        手部识别.setOptions({
+            maxNumHands: 1, modelComplexity: 0,
+            minDetectionConfidence: 0.5, minTrackingConfidence: 0.5
+        });
+        手部识别.onResults(处理手部结果);
+        await 手部识别.send({ image: 视频元素 });
+        return true;
+    } catch (错误) {
+        console.error('手势模型启动失败：', 错误);
+        手部识别 = null;
+        提示('手势模型加载失败：' + (错误.message || '请刷新页面重试'), true);
+        return false;
     }
-    手部识别 = new window.Hands({
-        locateFile: (文件名) => (window.手势资源 && window.手势资源[文件名]) || `lib/hands/${文件名}`
-    });
-    手部识别.setOptions({
-        maxNumHands: 1, modelComplexity: 0,
-        minDetectionConfidence: 0.5, minTrackingConfidence: 0.5
-    });
-    手部识别.onResults(处理手部结果);
-    await 手部识别.send({ image: 视频元素 });
 }
 
 function 启动识别循环() {
@@ -1330,19 +1341,16 @@ async function 启动手势控制(按钮) {
         return;
     }
     按钮.textContent = '⏳ 正在启动…';
-    try {
-        await 启动摄像头();
-        提示('正在加载手势模型，请稍候…', false);
-        await 尝试加载手部模型();
-        状态.手势模式 = '手势';
-        按钮.classList.add('激活');
-        按钮.textContent = '✋ 手势已开启';
-        启动识别循环();
-        提示('张手散开 · 握拳放烟花 · 捏合切照片 · 挥手旋转 · 远近缩放', false);
-    } catch (错误) {
-        按钮.textContent = '✋ 手势控制';
-        提示('手势启动失败：' + (错误.message || '摄像头或模型不可用'), true);
-    }
+    const 摄像头OK = await 启动摄像头();
+    if (!摄像头OK) { 按钮.textContent = '✋ 手势控制'; return; }
+    提示('正在加载手势模型，请稍候…', false);
+    const 模型OK = await 尝试加载手部模型();
+    if (!模型OK) { 按钮.textContent = '✋ 手势控制'; return; }
+    状态.手势模式 = '手势';
+    按钮.classList.add('激活');
+    按钮.textContent = '✋ 手势已开启';
+    启动识别循环();
+    提示('张手散开 · 握拳放烟花 · 捏合切照片 · 挥手旋转 · 远近缩放', false);
 }
 
 
