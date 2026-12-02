@@ -223,8 +223,6 @@
 <script src="lib/MaskPass.js"></script>
 <script src="lib/RenderPass.js"></script>
 <script src="lib/UnrealBloomPass.js"></script>
-<script defer src="lib/hands/hands.js"></script>
-<script defer src="lib/hands/hands_assets.js"></script>
 
 <script>
 'use strict';
@@ -1171,6 +1169,29 @@ const 四指伸直角度 = 140, 拇指伸直角度 = 130;
 const 四指弯曲角度 = 118, 拇指弯曲角度 = 138;
 const 捏合食指上限 = 165, 确认帧数 = 2;
 
+let 手势脚本Promise = null;
+function 加载脚本(src) {
+    return new Promise((resolve, reject) => {
+        if (document.querySelector(`script[src="${src}"]`)) { resolve(); return; }
+        const s = document.createElement('script');
+        s.src = src;
+        s.onload = () => resolve();
+        s.onerror = () => reject(new Error('脚本加载失败：' + src));
+        document.head.appendChild(s);
+    });
+}
+/** 仅在首次开启手势时按需下载模型脚本，首屏不占用带宽 */
+function 确保手势脚本已加载() {
+    if (window.Hands && window.手势资源) return Promise.resolve();
+    if (!手势脚本Promise) {
+        手势脚本Promise = (async () => {
+            await 加载脚本('lib/hands/hands.js');
+            await 加载脚本('lib/hands/hands_assets.js');
+        })();
+    }
+    return 手势脚本Promise;
+}
+
 async function 启动摄像头() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         提示('当前浏览器不支持摄像头，请使用最新版 Edge 或 Chrome', true);
@@ -1195,6 +1216,7 @@ async function 启动摄像头() {
 
 async function 尝试加载手部模型() {
     try {
+        await 确保手势脚本已加载();
         if (!window.Hands) throw new Error('手势模型尚未加载完成，请刷新页面后重试');
         手部识别 = new window.Hands({
             locateFile: (文件名) => (window.手势资源 && window.手势资源[文件名]) || `lib/hands/${文件名}`
@@ -1207,6 +1229,7 @@ async function 尝试加载手部模型() {
         await 手部识别.send({ image: 视频元素 });
         return true;
     } catch (错误) {
+        手势脚本Promise = null;
         console.error('手势模型启动失败：', 错误);
         手部识别 = null;
         提示('手势模型加载失败：' + (错误.message || '请刷新页面重试'), true);
